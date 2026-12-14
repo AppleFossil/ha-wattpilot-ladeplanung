@@ -1,0 +1,112 @@
+{
+  "views": [
+    {
+      "title": "Elektro-Tankstelle",
+      "path": "elektrotankstelle",
+      "icon": "mdi:ev-station",
+      "subview": true,
+      "type": "sections",
+      "sections": [
+        {
+          "type": "grid",
+          "cards": [
+            {
+              "type": "custom:uconnect-vehicle-card",
+              "show_indicators": false,
+              "show_range": true,
+              "show_image": true,
+              "show_map": false,
+              "show_buttons": false,
+              "device_id": "@@VALUE_15@@",
+              "license_plate": "@@LICENSE_PLATE@@",
+              "show_actions": false,
+              "show_trail": false
+            }
+          ]
+        },
+        {
+          "type": "grid",
+          "cards": [
+            {
+              "type": "custom:openai-ev-charge-card",
+              "grid_options": {
+                "columns": "full",
+                "rows": "auto"
+              },
+              "settings_cards": [
+                {
+                  "type": "custom:bubble-card",
+                  "card_type": "separator",
+                  "name": "Fronius Wallbox Charger",
+                  "icon": "mdi:ev-station"
+                },
+                {
+                  "type": "custom:wattpilot-charger-card",
+                  "device_id": "@@VALUE_14@@",
+                  "title": "@@WALLBOX_TITLE@@",
+                  "show_force_start": false,
+                  "show_power_flow": true,
+                  "show_pv_settings": false
+                },
+                {
+                  "type": "custom:wattpilot-mode-card",
+                  "device_id": "@@VALUE_14@@",
+                  "show_pv_battery": false,
+                  "show_phase_mode": true,
+                  "title": "Lademodus Wallbox"
+                },
+                {
+                  "type": "custom:mushroom-empty-card",
+                  "grid_options": {
+                    "columns": "full"
+                  }
+                },
+                {
+                  "type": "custom:bubble-card",
+                  "card_type": "empty-column"
+                }
+              ],
+              "soc_entity": "@@VALUE_08@@",
+              "soc_updated_entity": "@@VALUE_09@@",
+              "price_entity": "@@VALUE_10@@",
+              "plug_entity": "@@VALUE_02@@"
+            }
+          ]
+        }
+      ],
+      "cards": [],
+      "theme": "Liquid Glass Tinted",
+      "background": {
+        "opacity": 33,
+        "alignment": "center",
+        "size": "cover",
+        "repeat": "repeat",
+        "attachment": "fixed",
+        "image": {
+          "media_content_id": "media-source://image_upload/@@VALUE_16@@",
+          "media_content_type": "image/jpeg",
+          "metadata": {
+            "title": "pexels-berkecanavci-16561830.jpg",
+            "thumbnail": "/api/image/serve/@@VALUE_16@@/256x256",
+            "media_class": "image",
+            "navigateIds": [
+              {},
+              {
+                "media_content_type": "app",
+                "media_content_id": "media-source://image_upload"
+              }
+            ]
+          }
+        }
+      },
+      "header": {
+        "card": {
+          "type": "markdown",
+          "text_only": true,
+          "content": "# Ladezentrum @@VEHICLE_NAME@@"
+        }
+      },
+      "max_columns": 1
+    }
+  ]
+}

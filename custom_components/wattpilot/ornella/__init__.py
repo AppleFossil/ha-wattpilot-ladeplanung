@@ -1,0 +1,1 @@
+"""EV configuration generation assets."""

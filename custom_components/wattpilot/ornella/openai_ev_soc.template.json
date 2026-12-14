@@ -1,0 +1,679 @@
+{
+  "input_number": {
+    "openai_ev_soc_manuell": {
+      "name": "@@VEHICLE_NAME@@ SOC manuell",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "unit_of_measurement": "%",
+      "mode": "box"
+    }
+  },
+  "input_boolean": {
+    "openai_ev_soc_probe": {
+      "name": "@@VEHICLE_NAME@@ SOC Aktualisierung läuft"
+    }
+  },
+  "input_datetime": {
+    "openai_ev_soc_frist": {
+      "name": "@@VEHICLE_NAME@@ SOC nächste Prüffrist",
+      "has_date": true,
+      "has_time": true
+    }
+  },
+  "input_text": {
+    "openai_ev_soc_basis": {
+      "name": "@@VEHICLE_NAME@@ SOC Messbasis",
+      "max": 255
+    },
+    "openai_ev_soc_status": {
+      "name": "@@VEHICLE_NAME@@ SOC Status",
+      "max": 255
+    }
+  },
+  "template": [
+    {
+      "sensor": [
+        {
+          "name": "OpenAI EV Planungs SOC",
+          "unique_id": "openai_ev_planungs_soc",
+          "unit_of_measurement": "%",
+          "device_class": "battery",
+          "availability": "{% set b=states('input_text.openai_ev_soc_basis')|from_json({}) %}{{ is_state('@@VALUE_02@@','on') and is_state('input_boolean.openai_ev_soc_probe','off') and b.get('phase')=='ready' and b.get('c',0)>=as_timestamp(states.@@VALUE_02@@.last_changed,0)-2 and has_value('@@VALUE_11@@') and states('@@VALUE_11@@')|float(0)>=b.get('w',0)-1 and states('input_number.openai_ev_kapazitat')|float(0)>0 }}",
+          "state": "{% set b=states('input_text.openai_ev_soc_basis')|from_json({}) %}{% set wh=[states('@@VALUE_11@@')|float(0)-b.get('w',0),0]|max %}{% set cap=states('input_number.openai_ev_kapazitat')|float(37.3) %}{% set eff=states('input_number.openai_ev_wirkungsgrad')|float(90)/100 %}{{ [100,[0,b.get('s',0)+wh/1000*eff/(cap if cap>0 else 37.3)*100]|max]|min|round(1) }}",
+          "attributes": {
+            "source": "{{ (states('input_text.openai_ev_soc_basis')|from_json({})).get('source','Nicht geprüft') }}",
+            "report_time": "{{ (states('input_text.openai_ev_soc_basis')|from_json({})).get('u',0)|timestamp_local }}",
+            "baseline_soc": "{{ (states('input_text.openai_ev_soc_basis')|from_json({})).get('s',0) }}",
+            "status": "{{ states('input_text.openai_ev_soc_status') }}"
+          }
+        }
+      ]
+    }
+  ],
+  "script": {
+    "openai_ev_wallbox_sicher_stoppen": {
+      "alias": "OpenAI EV – Wallbox sicher stoppen",
+      "mode": "queued",
+      "max": 5,
+      "fields": {
+        "modus": {
+          "name": "Vorheriger Lademodus",
+          "selector": {
+            "text": {"multiline": false}
+          }
+        }
+      },
+      "sequence": [
+        {
+          "if": [
+            {
+              "condition": "template",
+              "value_template": "{{ modus|default('') in (state_attr('@@VALUE_06@@','options') or []) and not is_state('@@VALUE_06@@',modus|default('')) }}"
+            }
+          ],
+          "then": [
+            {
+              "action": "select.select_option",
+              "continue_on_error": true,
+              "target": {
+                "entity_id": "@@VALUE_06@@"
+              },
+              "data": {
+                "option": "{{ modus }}"
+              }
+            }
+          ]
+        },
+        {
+          "repeat": {
+            "sequence": [
+              {
+                "action": "button.press",
+                "continue_on_error": true,
+                "target": {
+                  "entity_id": "@@VALUE_04@@"
+                }
+              },
+              {
+                "wait_template": "{{ is_state('@@VALUE_02@@','off') or (is_state('@@VALUE_01@@','off') and is_number(states('@@VALUE_13@@')) and states('@@VALUE_13@@')|float(99999) < 100) }}",
+                "timeout": "00:00:05",
+                "continue_on_timeout": true
+              }
+            ],
+            "until": [
+              {
+                "condition": "template",
+                "value_template": "{{ repeat.index >= 3 or is_state('@@VALUE_02@@','off') or (is_state('@@VALUE_01@@','off') and is_number(states('@@VALUE_13@@')) and states('@@VALUE_13@@')|float(99999) < 100) }}"
+              }
+            ]
+          }
+        },
+        {
+          "if": [
+            {
+              "condition": "template",
+              "value_template": "{{ not (is_state('@@VALUE_02@@','off') or (is_state('@@VALUE_01@@','off') and is_number(states('@@VALUE_13@@')) and states('@@VALUE_13@@')|float(99999) < 100)) }}"
+            }
+          ],
+          "then": [
+            {
+              "action": "persistent_notification.create",
+              "data": {
+                "notification_id": "openai_ev_wallbox_stopp",
+                "title": "Wallbox: Ladestopp nicht bestätigt",
+                "message": "Der Ladestopp wurde dreimal gesendet, aber die Wallbox meldet weiterhin Ladung oder keinen verlässlichen Zustand. Bitte Wallbox prüfen. Die Überwachung versucht es weiter."
+              }
+            },
+            {
+              "stop": "Wallbox hat den Ladestopp nicht bestätigt",
+              "error": true
+            }
+          ]
+        }
+      ]
+    },
+    "openai_ev_soc_probe_stoppen": {
+      "alias": "OpenAI EV – SOC Probeladung stoppen",
+      "mode": "single",
+      "sequence": [
+        {
+          "action": "script.openai_ev_wallbox_sicher_stoppen",
+          "data": {
+            "modus": "{{ (states('input_text.openai_ev_soc_basis')|from_json({})).get('m','') }}"
+          }
+        }
+      ]
+    },
+    "openai_ev_soc_aktualisieren": {
+      "alias": "OpenAI EV – SOC mit zwei Minuten Ladung aktualisieren",
+      "mode": "single",
+      "sequence": [
+        {
+          "condition": "template",
+          "value_template": "{{ is_state('@@VALUE_02@@','on') and is_state('input_boolean.openai_ev_bestaetigt','off') and is_state('input_boolean.openai_ev_soc_probe','off') and has_value('@@VALUE_11@@') and has_value('@@VALUE_06@@') }}"
+        },
+        {
+          "action": "input_text.set_value",
+          "target": {
+            "entity_id": "input_text.openai_ev_soc_basis"
+          },
+          "data": {
+            "value": "{{ {'c':as_timestamp(now())|int,'u0':as_timestamp(states('@@VALUE_09@@'),0)|int,'phase':'starting','e':as_timestamp(now())|int+90,'m':states('@@VALUE_06@@')}|to_json }}"
+          }
+        },
+        {
+          "action": "input_datetime.set_datetime",
+          "target": {
+            "entity_id": "input_datetime.openai_ev_soc_frist"
+          },
+          "data": {
+            "timestamp": "{{ as_timestamp(now())+90 }}"
+          }
+        },
+        {
+          "action": "input_text.set_value",
+          "target": {
+            "entity_id": "input_text.openai_ev_soc_status"
+          },
+          "data": {
+            "value": "SOC aktualisieren: warte auf Ladebeginn (höchstens 90 Sekunden)"
+          }
+        },
+        {
+          "action": "input_boolean.turn_on",
+          "target": {
+            "entity_id": "input_boolean.openai_ev_soc_probe"
+          }
+        },
+        {
+          "action": "select.select_option",
+          "target": {
+            "entity_id": "@@VALUE_06@@"
+          },
+          "data": {
+            "option": "Default"
+          }
+        },
+        {
+          "action": "button.press",
+          "target": {
+            "entity_id": "@@VALUE_03@@"
+          }
+        }
+      ]
+    },
+    "openai_ev_soc_manuell_uebernehmen": {
+      "alias": "OpenAI EV – manuellen SOC übernehmen",
+      "mode": "single",
+      "sequence": [
+        {
+          "condition": "template",
+          "value_template": "{{ is_state('@@VALUE_02@@','on') and is_state('input_boolean.openai_ev_bestaetigt','off') and is_state('input_boolean.openai_ev_soc_probe','off') and has_value('@@VALUE_11@@') and 0<=states('input_number.openai_ev_soc_manuell')|float(-1)<=100 }}"
+        },
+        {
+          "action": "input_text.set_value",
+          "target": {
+            "entity_id": "input_text.openai_ev_soc_basis"
+          },
+          "data": {
+            "value": "{{ {'c':as_timestamp(now())|int,'phase':'ready','s':states('input_number.openai_ev_soc_manuell')|float,'w':states('@@VALUE_11@@')|float,'u':as_timestamp(now())|int,'source':'Manuell'}|to_json }}"
+          }
+        },
+        {
+          "action": "input_text.set_value",
+          "target": {
+            "entity_id": "input_text.openai_ev_soc_status"
+          },
+          "data": {
+            "value": "Manueller SOC übernommen – Ladefenster neu prüfen und bestätigen"
+          }
+        }
+      ]
+    }
+  },
+  "automation": [
+    {
+      "id": "openai_ev_soc_anschluss_aktualisierung",
+      "alias": "OpenAI EV – SOC nach Anstecken aktualisieren",
+      "description": "zwei Minuten ab erkanntem Ladebeginn, dann Stopp. Neuer Uconnect-SOC und gleichzeitig abgelesener Wallbox-Zähler werden als Paar gespeichert. Weitere Energie seit diesem Paar wird auf den Planungs-SOC angerechnet. Ohne frischen Bericht nach spätestens zehn Minuten manueller SOC erforderlich. Neustart stoppt laufende Probeladung.",
+      "mode": "queued",
+      "max": 10,
+      "max_exceeded": "silent",
+      "trace": {
+        "stored_traces": 30
+      },
+      "triggers": [
+        {
+          "trigger": "state",
+          "entity_id": "@@VALUE_02@@",
+          "from": "off",
+          "to": "on",
+          "id": "plug"
+        },
+        {
+          "trigger": "state",
+          "entity_id": "@@VALUE_02@@",
+          "to": "off",
+          "id": "unplug"
+        },
+        {
+          "trigger": "state",
+          "entity_id": [
+            "@@VALUE_01@@",
+            "@@VALUE_09@@",
+            "@@VALUE_12@@",
+            "@@VALUE_08@@"
+          ]
+        },
+        {
+          "trigger": "time_pattern",
+          "seconds": "/15"
+        },
+        {
+          "trigger": "time",
+          "at": "input_datetime.openai_ev_soc_frist"
+        },
+        {
+          "trigger": "homeassistant",
+          "event": "start",
+          "id": "restart"
+        }
+      ],
+      "actions": [
+        {
+          "variables": {
+            "b": "{{ states('input_text.openai_ev_soc_basis')|from_json({}) }}",
+            "n": "{{ as_timestamp(now()) }}"
+          }
+        },
+        {
+          "choose": [
+            {
+              "conditions": [
+                {
+                  "condition": "template",
+                  "value_template": "{{ is_state('@@VALUE_02@@','off') }}"
+                }
+              ],
+              "sequence": [
+                {
+                  "if": [
+                    {
+                      "condition": "state",
+                      "entity_id": "input_boolean.openai_ev_soc_probe",
+                      "state": "on"
+                    }
+                  ],
+                  "then": [
+                    {
+                      "action": "script.openai_ev_soc_probe_stoppen",
+                      "continue_on_error": true
+                    }
+                  ]
+                },
+                {
+                  "action": "input_boolean.turn_off",
+                  "target": {
+                    "entity_id": "input_boolean.openai_ev_soc_probe"
+                  }
+                },
+                {
+                  "action": "input_text.set_value",
+                  "target": {
+                    "entity_id": "input_text.openai_ev_soc_basis"
+                  },
+                  "data": {
+                    "value": "{}"
+                  }
+                },
+                {
+                  "action": "input_text.set_value",
+                  "target": {
+                    "entity_id": "input_text.openai_ev_soc_status"
+                  },
+                  "data": {
+                    "value": "Nicht verbunden – Aktualisierung beim nächsten Anstecken"
+                  }
+                }
+              ]
+            },
+            {
+              "conditions": [
+                {
+                  "condition": "template",
+                  "value_template": "{{ trigger.id|default('')=='plug' and is_state('input_boolean.openai_ev_bestaetigt','off') and is_state('input_boolean.openai_ev_soc_probe','off') }}"
+                }
+              ],
+              "sequence": [
+                {
+                  "action": "script.openai_ev_soc_aktualisieren"
+                }
+              ]
+            },
+            {
+              "conditions": [
+                {
+                  "condition": "template",
+                  "value_template": "{{ trigger.id|default('')=='restart' and is_state('input_boolean.openai_ev_soc_probe','on') }}"
+                }
+              ],
+              "sequence": [
+                {
+                  "action": "script.openai_ev_soc_probe_stoppen"
+                },
+                {
+                  "action": "input_text.set_value",
+                  "target": {
+                    "entity_id": "input_text.openai_ev_soc_basis"
+                  },
+                  "data": {
+                    "value": "{{ dict(b,phase='failed')|to_json }}"
+                  }
+                },
+                {
+                  "action": "input_boolean.turn_off",
+                  "target": {
+                    "entity_id": "input_boolean.openai_ev_soc_probe"
+                  }
+                },
+                {
+                  "action": "input_text.set_value",
+                  "target": {
+                    "entity_id": "input_text.openai_ev_soc_status"
+                  },
+                  "data": {
+                    "value": "Aktualisierung durch Neustart unterbrochen – SOC manuell eingeben"
+                  }
+                }
+              ]
+            },
+            {
+              "conditions": [
+                {
+                  "condition": "state",
+                  "entity_id": "input_boolean.openai_ev_soc_probe",
+                  "state": "on"
+                }
+              ],
+              "sequence": [
+                {
+                  "if": [
+                    {
+                      "condition": "template",
+                      "value_template": "{{ b.get('phase') in ['starting','charging','waiting'] and (as_timestamp(states('@@VALUE_09@@'),0)>b.get('ru',b.get('u0',0)) or (as_timestamp(states('@@VALUE_09@@'),0)==b.get('ru',0) and states('@@VALUE_08@@')|float(-1)!=b.get('r',-1))) and as_timestamp(states('@@VALUE_09@@'),0)>=b.get('c',9999999999) and 0<=states('@@VALUE_08@@')|float(-1)<=100 and has_value('@@VALUE_11@@') }}"
+                    }
+                  ],
+                  "then": [
+                    {
+                      "action": "input_text.set_value",
+                      "target": {
+                        "entity_id": "input_text.openai_ev_soc_basis"
+                      },
+                      "data": {
+                        "value": "{{ dict(b,r=states('@@VALUE_08@@')|float,rw=states('@@VALUE_11@@')|float,ru=as_timestamp(states('@@VALUE_09@@'),0)|int,seen=as_timestamp(now())|int)|to_json }}"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "variables": {
+                    "b": "{{ states('input_text.openai_ev_soc_basis')|from_json({}) }}"
+                  }
+                },
+                {
+                  "choose": [
+                    {
+                      "conditions": [
+                        {
+                          "condition": "template",
+                          "value_template": "{{ b.get('phase') not in ['starting','charging','waiting'] or not is_state('@@VALUE_02@@','on') or not has_value('@@VALUE_11@@') or states('@@VALUE_12@@') not in ['None','0','unknown','unavailable'] }}"
+                        }
+                      ],
+                      "sequence": [
+                        {
+                          "action": "script.openai_ev_soc_probe_stoppen"
+                        },
+                        {
+                          "action": "input_text.set_value",
+                          "target": {
+                            "entity_id": "input_text.openai_ev_soc_basis"
+                          },
+                          "data": {
+                            "value": "{{ dict(b,phase='failed')|to_json }}"
+                          }
+                        },
+                        {
+                          "action": "input_boolean.turn_off",
+                          "target": {
+                            "entity_id": "input_boolean.openai_ev_soc_probe"
+                          }
+                        },
+                        {
+                          "action": "input_text.set_value",
+                          "target": {
+                            "entity_id": "input_text.openai_ev_soc_status"
+                          },
+                          "data": {
+                            "value": "Aktualisierung fehlgeschlagen – Wallbox und SOC prüfen"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "conditions": [
+                        {
+                          "condition": "template",
+                          "value_template": "{{ b.get('phase')=='starting' and is_state('@@VALUE_01@@','on') }}"
+                        }
+                      ],
+                      "sequence": [
+                        {
+                          "action": "input_text.set_value",
+                          "target": {
+                            "entity_id": "input_text.openai_ev_soc_basis"
+                          },
+                          "data": {
+                            "value": "{{ dict(b,phase='charging',e=as_timestamp(now())|int+120)|to_json }}"
+                          }
+                        },
+                        {
+                          "action": "input_datetime.set_datetime",
+                          "target": {
+                            "entity_id": "input_datetime.openai_ev_soc_frist"
+                          },
+                          "data": {
+                            "timestamp": "{{ as_timestamp(now())+120 }}"
+                          }
+                        },
+                        {
+                          "action": "input_text.set_value",
+                          "target": {
+                            "entity_id": "input_text.openai_ev_soc_status"
+                          },
+                          "data": {
+                            "value": "SOC aktualisieren: zwei Minuten Probeladung laufen"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "conditions": [
+                        {
+                          "condition": "template",
+                          "value_template": "{{ b.get('phase')=='starting' and n>=b.get('e',0) }}"
+                        }
+                      ],
+                      "sequence": [
+                        {
+                          "action": "script.openai_ev_soc_probe_stoppen"
+                        },
+                        {
+                          "action": "input_text.set_value",
+                          "target": {
+                            "entity_id": "input_text.openai_ev_soc_basis"
+                          },
+                          "data": {
+                            "value": "{{ dict(b,phase='failed')|to_json }}"
+                          }
+                        },
+                        {
+                          "action": "input_boolean.turn_off",
+                          "target": {
+                            "entity_id": "input_boolean.openai_ev_soc_probe"
+                          }
+                        },
+                        {
+                          "action": "input_text.set_value",
+                          "target": {
+                            "entity_id": "input_text.openai_ev_soc_status"
+                          },
+                          "data": {
+                            "value": "Keine Ladung gestartet – SOC manuell eingeben oder Aktualisierung erneut starten"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "conditions": [
+                        {
+                          "condition": "template",
+                          "value_template": "{{ b.get('phase')=='charging' and (n>=b.get('e',0) or not is_state('@@VALUE_01@@','on')) }}"
+                        }
+                      ],
+                      "sequence": [
+                        {
+                          "action": "script.openai_ev_soc_probe_stoppen"
+                        },
+                        {
+                          "action": "input_text.set_value",
+                          "target": {
+                            "entity_id": "input_text.openai_ev_soc_basis"
+                          },
+                          "data": {
+                            "value": "{{ dict(b,phase='waiting',stop=as_timestamp(now())|int,e=as_timestamp(now())|int+600)|to_json }}"
+                          }
+                        },
+                        {
+                          "action": "input_datetime.set_datetime",
+                          "target": {
+                            "entity_id": "input_datetime.openai_ev_soc_frist"
+                          },
+                          "data": {
+                            "timestamp": "{{ as_timestamp(now())+600 }}"
+                          }
+                        },
+                        {
+                          "action": "input_text.set_value",
+                          "target": {
+                            "entity_id": "input_text.openai_ev_soc_status"
+                          },
+                          "data": {
+                            "value": "Probeladung gestoppt – warte bis zu zehn Minuten auf neuen Uconnect-Bericht"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "conditions": [
+                        {
+                          "condition": "template",
+                          "value_template": "{{ b.get('phase')=='waiting' and is_state('@@VALUE_01@@','on') }}"
+                        }
+                      ],
+                      "sequence": [
+                        {
+                          "action": "script.openai_ev_soc_probe_stoppen"
+                        },
+                        {
+                          "action": "input_text.set_value",
+                          "target": {
+                            "entity_id": "input_text.openai_ev_soc_status"
+                          },
+                          "data": {
+                            "value": "Probeladung beendet – erneute Ladung gestoppt; warte auf SOC"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "conditions": [
+                        {
+                          "condition": "template",
+                          "value_template": "{{ b.get('phase')=='waiting' and n>=b.get('seen',n)+5 and b.get('ru',0)>=b.get('c',9999999999) and b.get('r',-1)>=0 and b.get('r',101)<=100 and is_state('@@VALUE_01@@','off') and has_value('@@VALUE_11@@') and states('@@VALUE_11@@')|float(0)>=b.get('rw',0)-1 }}"
+                        }
+                      ],
+                      "sequence": [
+                        {
+                          "action": "input_text.set_value",
+                          "target": {
+                            "entity_id": "input_text.openai_ev_soc_basis"
+                          },
+                          "data": {
+                            "value": "{{ {'c':b.c,'phase':'ready','s':b.r,'w':b.rw,'u':b.ru,'source':'Uconnect'}|to_json }}"
+                          }
+                        },
+                        {
+                          "action": "input_boolean.turn_off",
+                          "target": {
+                            "entity_id": "input_boolean.openai_ev_soc_probe"
+                          }
+                        },
+                        {
+                          "action": "input_text.set_value",
+                          "target": {
+                            "entity_id": "input_text.openai_ev_soc_status"
+                          },
+                          "data": {
+                            "value": "Neuer Uconnect-SOC übernommen – Ladefenster prüfen und bestätigen"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "conditions": [
+                        {
+                          "condition": "template",
+                          "value_template": "{{ b.get('phase')=='waiting' and n>=b.get('e',0) }}"
+                        }
+                      ],
+                      "sequence": [
+                        {
+                          "action": "script.openai_ev_soc_probe_stoppen"
+                        },
+                        {
+                          "action": "input_text.set_value",
+                          "target": {
+                            "entity_id": "input_text.openai_ev_soc_basis"
+                          },
+                          "data": {
+                            "value": "{{ dict(b,phase='failed')|to_json }}"
+                          }
+                        },
+                        {
+                          "action": "input_boolean.turn_off",
+                          "target": {
+                            "entity_id": "input_boolean.openai_ev_soc_probe"
+                          }
+                        },
+                        {
+                          "action": "input_text.set_value",
+                          "target": {
+                            "entity_id": "input_text.openai_ev_soc_status"
+                          },
+                          "data": {
+                            "value": "Kein neuer Uconnect-Bericht nach Probeladung – SOC manuell eingeben"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

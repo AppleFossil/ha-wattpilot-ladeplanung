@@ -1,0 +1,542 @@
+{
+  "input_number": {
+    "openai_ev_ziel_soc": {
+      "name": "OpenAI EV Ziel-SOC",
+      "min": 20,
+      "max": 100,
+      "step": 1,
+      "unit_of_measurement": "%",
+      "mode": "slider"
+    },
+    "openai_ev_kapazitat": {
+      "name": "OpenAI EV nutzbare Akkukapazität",
+      "min": 15,
+      "max": 100,
+      "step": 0.1,
+      "unit_of_measurement": "kWh",
+      "mode": "box"
+    },
+    "openai_ev_ladeleistung": {
+      "name": "OpenAI EV erwartete Ladeleistung",
+      "min": 1.4,
+      "max": 11,
+      "step": 0.1,
+      "unit_of_measurement": "kW",
+      "mode": "box"
+    },
+    "openai_ev_wirkungsgrad": {
+      "name": "OpenAI EV Ladewirkungsgrad",
+      "min": 70,
+      "max": 100,
+      "step": 1,
+      "unit_of_measurement": "%",
+      "mode": "box"
+    },
+    "openai_ev_reserve": {
+      "name": "OpenAI EV Zeitreserve",
+      "min": 0,
+      "max": 90,
+      "step": 5,
+      "unit_of_measurement": "min",
+      "mode": "box"
+    }
+  },
+  "input_datetime": {
+    "openai_ev_fertig_bis": {
+      "name": "Bis wann soll @@VEHICLE_NAME@@ geladen sein?",
+      "has_date": true,
+      "has_time": true
+    },
+    "openai_ev_startwunsch": {
+      "name": "Gewünschter Ladebeginn",
+      "has_date": true,
+      "has_time": true
+    }
+  },
+  "input_select": {
+    "openai_ev_zeitwahl": {
+      "name": "Ladezeit wählen",
+      "options": [
+        "Günstigster Zeitraum",
+        "Eigener Start"
+      ]
+    }
+  },
+  "input_boolean": {
+    "openai_ev_bestaetigt": {
+      "name": "OpenAI EV Ladeplan bestätigt"
+    },
+    "openai_ev_laeuft": {
+      "name": "OpenAI EV Ladung gestartet"
+    }
+  },
+  "input_text": {
+    "openai_ev_auftrag": {
+      "name": "OpenAI EV bestätigter Auftrag",
+      "max": 255
+    },
+    "openai_ev_status": {
+      "name": "OpenAI EV Status",
+      "max": 255
+    }
+  },
+  "template": [
+    {
+      "sensor": [
+        {
+          "name": "OpenAI EV Ladeplan",
+          "unique_id": "openai_ev_ladeplan",
+          "state": "{{ 'Bestätigt' if is_state('input_boolean.openai_ev_bestaetigt','on') else 'Vorschlag' }}",
+          "attributes": {
+            "plan": "{% set raw = state_attr('@@VALUE_10@@','data') or [] %}\n{% set n = as_timestamp(now()) %}\n{% set dl = as_timestamp(states('input_datetime.openai_ev_fertig_bis'),0) %}\n{% set soc = states('sensor.openai_ev_planungs_soc')|float(-1) %}\n{% set goal = states('input_number.openai_ev_ziel_soc')|float(80) %}\n{% set cap = states('input_number.openai_ev_kapazitat')|float(37.3) %}\n{% set eff = states('input_number.openai_ev_wirkungsgrad')|float(90)/100 %}\n{% set power = [states('input_number.openai_ev_ladeleistung')|float(6), states('@@VALUE_05@@')|float(0)*230* (1 if '1' in states('@@VALUE_07@@') else 3)/1000]|min %}\n{% set q = ([goal-soc,0]|max)*cap/100/eff %}\n{% set duration = ((q/([power,0.1]|max)*3600 + states('input_number.openai_ev_reserve')|float(15)*60)/60)|round(0,'ceil')|int*60 %}\n{% set ns = namespace(slots=[],horizon=0,best=none,alternatives=[]) %}\n{% for p in raw %}\n {% set t=as_timestamp(p.start_time,0) %}\n {% if is_number(p.price_per_kwh) and t>0 %}{% set ns.slots=ns.slots+[{'t':t|int,'v':p.price_per_kwh|float}] %}{% set ns.horizon=[ns.horizon,t+900]|max %}{% endif %}\n{% endfor %}\n{% set manual = is_state('input_select.openai_ev_zeitwahl','Eigener Start') %}\n{% set first = ((n/900)|round(0,'ceil')|int)*900 %}\n{% set candidates=namespace(values=[((n+60)/60)|round(0,'ceil')|int*60]) %}\n{% for x in ns.slots %}{% set candidates.values=candidates.values+[x.t,x.t+900-duration] %}{% endfor %}\n{% set starts = [as_timestamp(states('input_datetime.openai_ev_startwunsch'),0)|int] if manual else candidates.values|unique|sort|list %}\n{% if soc>=0 and q>0 and power>0 and dl>n and dl-n<259200 %}\n {% for s in starts if s>=n and s+duration<=dl and s+duration<=ns.horizon %}\n  {% set w=namespace(covered=0,cost=0) %}\n  {% for p in ns.slots if p.t<s+duration and p.t+900>s %}\n   {% set seconds=([p.t+900,s+duration]|min)-([p.t,s]|max) %}\n   {% set w.covered=w.covered+seconds %}{% set w.cost=w.cost+seconds*p.v %}\n  {% endfor %}\n  {% if w.covered>=duration-1 %}\n   {% set item={'s':s|int,'e':(s+duration)|int,'k':(w.cost/duration)|round(5),'c':(w.cost/duration*q)|round(2)} %}\n   {% set ns.alternatives=ns.alternatives+[item] %}\n   {% if ns.best is none or item.k<ns.best.k %}{% set ns.best=item %}{% endif %}\n  {% endif %}\n {% endfor %}\n{% endif %}\n{% set status = 'SOC nicht verfügbar' if soc<0 else 'Ziel bereits erreicht' if q<=0 else 'Ladeleistung nicht verfügbar' if power<=0 else 'Fertig-bis-Zeit wählen (max. 72 h)' if dl<=n or dl-n>=259200 else 'Kein vollständiges Ladefenster verfügbar' if ns.best is none else 'Vorschlag bereit' %}\n{% set base={'status':status,'soc':soc,'goal':goal,'q':q|round(3),'power':power|round(2),'minutes':(duration/60)|int,'deadline':dl|int,'horizon':ns.horizon|int,'full_prices':ns.horizon>=dl,'manual':manual,'windows':(ns.alternatives|sort(attribute='k'))[:5]} %}\n{{ dict(base,**(ns.best or {'s':0,'e':0,'k':0,'c':0})) }}"
+          }
+        },
+        {
+          "name": "OpenAI EV Zeitfenster",
+          "unique_id": "openai_ev_zeitfenster",
+          "state": "{{ states('input_text.openai_ev_status') if is_state('input_boolean.openai_ev_bestaetigt','on') else (state_attr('sensor.openai_ev_ladeplan','plan') or {}).get('status','Berechnung läuft') }}",
+          "attributes": {
+            "plan": "{{ states('input_text.openai_ev_auftrag')|from_json({}) if is_state('input_boolean.openai_ev_bestaetigt','on') else state_attr('sensor.openai_ev_ladeplan','plan') or {} }}"
+          }
+        }
+      ]
+    }
+  ],
+  "script": {
+    "openai_ev_bestaetigen": {
+      "alias": "OpenAI EV – Ladezeitraum bestätigen",
+      "mode": "single",
+      "sequence": [
+        {
+          "variables": {
+            "p": "{{ state_attr('sensor.openai_ev_ladeplan','plan') or {} }}"
+          }
+        },
+        {
+          "if": [
+            {
+              "condition": "template",
+              "value_template": "{{ is_state('input_boolean.openai_ev_bestaetigt','on') }}"
+            }
+          ],
+          "then": [
+            {
+              "stop": "Es ist bereits ein Plan bestätigt. Zuerst abbrechen."
+            }
+          ]
+        },
+        {
+          "if": [
+            {
+              "condition": "template",
+              "value_template": "{{ p.get('status')!='Vorschlag bereit' or p.get('s',0)<as_timestamp(now())+5 or not is_state('@@VALUE_02@@','on') or (not has_value('sensor.openai_ev_planungs_soc') or is_state('input_boolean.openai_ev_soc_probe','on')) or not has_value('@@VALUE_11@@') or not has_value('@@VALUE_06@@') }}"
+            }
+          ],
+          "then": [
+            {
+              "action": "persistent_notification.create",
+              "data": {
+                "notification_id": "openai_ev_plan",
+                "title": "OpenAI Ladeplan nicht bestätigt",
+                "message": "Bitte einen gültigen Ladezeitraum wählen, @@VEHICLE_NAME@@ anschließen und einen geprüften SOC aus der Probeladung oder eine manuelle SOC-Eingabe bereitstellen."
+              }
+            },
+            {
+              "stop": "Plan, Fahrzeug oder Telemetrie nicht bereit."
+            }
+          ]
+        },
+        {
+          "action": "button.press",
+          "target": {
+            "entity_id": "@@VALUE_04@@"
+          }
+        },
+        {
+          "variables": {
+            "auftrag": "{{ {'s':p.s,'e':p.e,'g':p.goal,'q':p.q,'p':p.power,'b':p.soc,'c':p.c,'k':p.k,'m':states('@@VALUE_06@@'),'w':states('@@VALUE_11@@')|float,'a':as_timestamp(now())|int,'h':states('input_number.openai_ev_kapazitat')|float,'f':states('input_number.openai_ev_wirkungsgrad')|float/100} }}"
+          }
+        },
+        {
+          "condition": "template",
+          "value_template": "{{ (auftrag|to_json)|length<=255 and p.s>=as_timestamp(now()) }}"
+        },
+        {
+          "action": "input_text.set_value",
+          "target": {
+            "entity_id": "input_text.openai_ev_auftrag"
+          },
+          "data": {
+            "value": "{{ auftrag|to_json }}"
+          }
+        },
+        {
+          "action": "input_boolean.turn_off",
+          "target": {
+            "entity_id": "input_boolean.openai_ev_laeuft"
+          }
+        },
+        {
+          "action": "input_text.set_value",
+          "target": {
+            "entity_id": "input_text.openai_ev_status"
+          },
+          "data": {
+            "value": "Bestätigt – wartet auf Ladebeginn"
+          }
+        },
+        {
+          "action": "input_boolean.turn_on",
+          "target": {
+            "entity_id": "input_boolean.openai_ev_bestaetigt"
+          }
+        },
+        {
+          "action": "persistent_notification.dismiss",
+          "data": {
+            "notification_id": "openai_ev_plan"
+          }
+        }
+      ]
+    },
+    "openai_ev_beenden": {
+      "alias": "OpenAI EV – Ladeplan beenden",
+      "mode": "single",
+      "fields": {
+        "grund": {
+          "name": "Grund",
+          "selector": {
+            "text": {
+              "multiline": false
+            }
+          }
+        }
+      },
+      "sequence": [
+        {
+          "variables": {
+            "p": "{{ states('input_text.openai_ev_auftrag')|from_json({}) }}"
+          }
+        },
+        {
+          "condition": "template",
+          "value_template": "{{ is_state('input_boolean.openai_ev_bestaetigt','on') }}"
+        },
+        {
+          "action": "script.openai_ev_wallbox_sicher_stoppen",
+          "data": {
+            "modus": "{{ p.get('m','') }}"
+          }
+        },
+        {
+          "action": "input_boolean.turn_off",
+          "target": {
+            "entity_id": [
+              "input_boolean.openai_ev_bestaetigt",
+              "input_boolean.openai_ev_laeuft"
+            ]
+          }
+        },
+        {
+          "action": "input_text.set_value",
+          "target": {
+            "entity_id": "input_text.openai_ev_status"
+          },
+          "data": {
+            "value": "{{ grund|default('Abgebrochen',true) }} – Wallbox gestoppt. Vorherige Automatik bei Bedarf freigeben."
+          }
+        }
+      ]
+    },
+    "openai_ev_automatik_freigeben": {
+      "alias": "OpenAI EV – vorherige Wallbox-Automatik freigeben",
+      "mode": "single",
+      "sequence": [
+        {
+          "condition": "template",
+          "value_template": "{{ not is_state('input_boolean.openai_ev_bestaetigt','on') }}"
+        },
+        {
+          "action": "button.press",
+          "target": {
+            "entity_id": "@@VALUE_03@@"
+          }
+        },
+        {
+          "action": "input_text.set_value",
+          "target": {
+            "entity_id": "input_text.openai_ev_status"
+          },
+          "data": {
+            "value": "Vorherige Wallbox-Automatik freigegeben"
+          }
+        }
+      ]
+    }
+  },
+  "automation": [
+    {
+      "id": "openai_ev_ladeplan_ausfuehren",
+      "alias": "OpenAI EV – bestätigten Ladeplan überwachen",
+      "description": "Nur bestätigte Aufträge. Änderungen verwerfen die Freigabe. Stopp bei Ziel-SOC, Energiemenge, Zeitende, Abstecken oder Fehler. Nach Stopp bleibt die Wallbox gestoppt, bis ihre vorherige Automatik ausdrücklich freigegeben wird.",
+      "mode": "single",
+      "max_exceeded": "silent",
+      "trace": {
+        "stored_traces": 30
+      },
+      "triggers": [
+        {
+          "trigger": "time_pattern",
+          "seconds": "/30"
+        },
+        {
+          "trigger": "homeassistant",
+          "event": "start"
+        },
+        {
+          "trigger": "state",
+          "entity_id": [
+            "input_number.openai_ev_ziel_soc",
+            "input_number.openai_ev_kapazitat",
+            "input_number.openai_ev_ladeleistung",
+            "input_number.openai_ev_wirkungsgrad",
+            "input_number.openai_ev_reserve",
+            "input_datetime.openai_ev_fertig_bis",
+            "input_datetime.openai_ev_startwunsch",
+            "input_select.openai_ev_zeitwahl",
+            "@@VALUE_05@@",
+            "@@VALUE_07@@"
+          ],
+          "id": "settings"
+        },
+        {
+          "trigger": "state",
+          "entity_id": [
+            "input_boolean.openai_ev_bestaetigt",
+            "@@VALUE_02@@",
+            "@@VALUE_01@@",
+            "@@VALUE_08@@",
+            "@@VALUE_11@@",
+            "@@VALUE_12@@"
+          ]
+        }
+      ],
+      "conditions": [
+        {
+          "condition": "state",
+          "entity_id": "input_boolean.openai_ev_bestaetigt",
+          "state": "on"
+        }
+      ],
+      "actions": [
+        {
+          "variables": {
+            "p": "{{ states('input_text.openai_ev_auftrag')|from_json({}) }}",
+            "n": "{{ as_timestamp(now()) }}"
+          }
+        },
+        {
+          "variables": {
+            "energy": "{{ ([states('@@VALUE_11@@')|float(p.get('w',0))-p.get('w',0),0]|max)/1000 }}",
+            "fresh": "{{ as_timestamp(states('@@VALUE_09@@'),0)>=p.get('a',0) }}"
+          }
+        },
+        {
+          "choose": [
+            {
+              "conditions": [
+                {
+                  "condition": "template",
+                  "value_template": "{{ trigger is defined and trigger.id|default('')=='settings' }}"
+                }
+              ],
+              "sequence": [
+                {
+                  "action": "script.openai_ev_beenden",
+                  "data": {
+                    "grund": "Einstellungen geändert – bitte erneut bestätigen"
+                  }
+                }
+              ]
+            },
+            {
+              "conditions": [
+                {
+                  "condition": "template",
+                  "value_template": "{{ p.get('s',0)<=0 or p.get('e',0)<=p.get('s',0) }}"
+                }
+              ],
+              "sequence": [
+                {
+                  "action": "script.openai_ev_beenden",
+                  "data": {
+                    "grund": "Ungültiger Auftrag"
+                  }
+                }
+              ]
+            },
+            {
+              "conditions": [
+                {
+                  "condition": "template",
+                  "value_template": "{{ not is_state('@@VALUE_02@@','on') }}"
+                }
+              ],
+              "sequence": [
+                {
+                  "action": "script.openai_ev_beenden",
+                  "data": {
+                    "grund": "Fahrzeug getrennt oder Wallbox nicht verfügbar"
+                  }
+                }
+              ]
+            },
+            {
+              "conditions": [
+                {
+                  "condition": "template",
+                  "value_template": "{{ states('@@VALUE_12@@') not in ['None','0','unknown','unavailable'] }}"
+                }
+              ],
+              "sequence": [
+                {
+                  "action": "script.openai_ev_beenden",
+                  "data": {
+                    "grund": "Wallbox meldet Fehler"
+                  }
+                },
+                {
+                  "action": "persistent_notification.create",
+                  "data": {
+                    "notification_id": "openai_ev_plan",
+                    "title": "OpenAI Ladung gestoppt",
+                    "message": "Die Wallbox meldet einen internen Fehler. Bitte prüfen."
+                  }
+                }
+              ]
+            },
+            {
+              "conditions": [
+                {
+                  "condition": "template",
+                  "value_template": "{{ n>=p.get('e',0) or energy>=p.get('q',999) or (fresh and states('@@VALUE_08@@')|float(-1)>=p.get('g',101)) }}"
+                }
+              ],
+              "sequence": [
+                {
+                  "action": "script.openai_ev_beenden",
+                  "data": {
+                    "grund": "{{ 'Ziel erreicht' if energy>=p.get('q',999) or (fresh and states('@@VALUE_08@@')|float(-1)>=p.get('g',101)) else 'Ladefenster beendet – Ziel-SOC prüfen' }}"
+                  }
+                }
+              ]
+            },
+            {
+              "conditions": [
+                {
+                  "condition": "template",
+                  "value_template": "{{ not has_value('@@VALUE_11@@') or states('@@VALUE_11@@')|float(0)<p.get('w',0)-100 or (not is_state('input_boolean.openai_ev_laeuft','on') and fresh and ((states('@@VALUE_08@@')|float(-1)-p.get('b',0))|abs)>2) }}"
+                }
+              ],
+              "sequence": [
+                {
+                  "action": "script.openai_ev_beenden",
+                  "data": {
+                    "grund": "SOC oder Energiemessung geändert – neu planen"
+                  }
+                }
+              ]
+            },
+            {
+              "conditions": [
+                {
+                  "condition": "template",
+                  "value_template": "{{ n<p.get('s',0) }}"
+                }
+              ],
+              "sequence": [
+                {
+                  "if": [
+                    {
+                      "condition": "state",
+                      "entity_id": "@@VALUE_01@@",
+                      "state": "on"
+                    }
+                  ],
+                  "then": [
+                    {
+                      "action": "button.press",
+                      "target": {
+                        "entity_id": "@@VALUE_04@@"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "default": [
+            {
+              "if": [
+                {
+                  "condition": "template",
+                  "value_template": "{{ not is_state('@@VALUE_01@@','on') }}"
+                }
+              ],
+              "then": [
+                {
+                  "action": "input_boolean.turn_on",
+                  "target": {
+                    "entity_id": "input_boolean.openai_ev_laeuft"
+                  }
+                },
+                {
+                  "action": "select.select_option",
+                  "target": {
+                    "entity_id": "@@VALUE_06@@"
+                  },
+                  "data": {
+                    "option": "Default"
+                  }
+                },
+                {
+                  "action": "button.press",
+                  "target": {
+                    "entity_id": "@@VALUE_03@@"
+                  }
+                },
+                {
+                  "action": "input_text.set_value",
+                  "target": {
+                    "entity_id": "input_text.openai_ev_status"
+                  },
+                  "data": {
+                    "value": "Ladefenster aktiv – Ladung freigegeben"
+                  }
+                },
+                {
+                  "if": [
+                    {
+                      "condition": "template",
+                      "value_template": "{{ n>p.s+180 }}"
+                    }
+                  ],
+                  "then": [
+                    {
+                      "action": "persistent_notification.create",
+                      "data": {
+                        "notification_id": "openai_ev_plan",
+                        "title": "OpenAI – Ladebeginn prüfen",
+                        "message": "Das Ladefenster läuft, aber die Wallbox meldet keine Ladung. Bitte Fahrzeug, Kabel und geräteeigene Ladeplanung prüfen."
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
