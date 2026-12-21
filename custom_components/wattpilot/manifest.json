@@ -24,7 +24,7 @@
   "requirements": [
     "wattpilot-api>=1.7.0"
   ],
-  "version": "2026.12.2.1",
+  "version": "2026.12.2.2",
   "zeroconf": [
     {
       "type": "_http._tcp.local.",
